@@ -1,9 +1,9 @@
-"""Graft Hacks Gate 0 Python Receiver — Plain DTOs + Explicit Invocation Auth.
+"""Graft Hacks Gate 0 Python Receiver — Plain DTOs + Strict Fail-Closed Invocation Auth.
 
-Rules enforced:
-1. Public callable surface uses only primitives/strings/plain dicts (no framework objects -> zero HTTP 422).
-2. Explicit invocation auth token (GRAFT_INVOCATION_TOKEN) validated inside every business method
-   (separate from GC_PROJECT_KEY, which only identifies gateway/registry).
+P0 Rules enforced (Gemini + DeepSeek + ChatGPT CTO Audit):
+1. Public callable surface uses only primitives/strings (no framework objects -> zero HTTP 422).
+2. Strict fail-closed auth: GRAFT_INVOCATION_TOKEN env var is mandatory (no dev default fallback).
+   Raises RuntimeError if unconfigured; returns explicit 401/403 JSON on missing/wrong token.
 """
 
 from __future__ import annotations
@@ -16,15 +16,19 @@ from typing import Any
 
 
 def _expected_token() -> str:
-    return os.environ.get("GRAFT_INVOCATION_TOKEN", "dev-gate0-token")
+    token = os.environ.get("GRAFT_INVOCATION_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("GRAFT_INVOCATION_TOKEN environment variable is required (fail-closed)")
+    return token
 
 
-def _verify_auth(token: str) -> tuple[bool, str]:
+def _verify_auth(token: str) -> tuple[bool, int, str]:
+    expected = _expected_token()
     if not isinstance(token, str) or not token.strip():
-        return False, "UNAUTHORIZED: missing invocation token"
-    if not hmac.compare_digest(token.strip(), _expected_token()):
-        return False, "FORBIDDEN: invalid invocation token"
-    return True, "OK"
+        return False, 401, "UNAUTHORIZED: missing invocation token"
+    if not hmac.compare_digest(token.strip(), expected):
+        return False, 403, "FORBIDDEN: invalid invocation token"
+    return True, 200, "OK"
 
 
 class ContractGuardService:
@@ -53,21 +57,20 @@ class ContractGuardService:
             schema_json: JSON string mapping field names to type names.
 
         Returns:
-            JSON string with ok, status_code, checked_fields, and violations list.
+            JSON string with ok, status_code, checked_fields, violations, and safe_for_graftcode.
         """
-        ok, msg = _verify_auth(token)
+        ok, code, msg = _verify_auth(token)
         if not ok:
-            return json.dumps(
-                {
-                    "ok": False,
-                    "status_code": 401 if msg.startswith("UNAUTHORIZED") else 403,
-                    "error": msg,
-                }
-            )
+            return json.dumps({"ok": False, "status_code": code, "error": msg})
 
         if not isinstance(service_name, str) or not service_name.strip():
             return json.dumps(
                 {"ok": False, "status_code": 400, "error": "INVALID_INPUT: service_name required"}
+            )
+
+        if not isinstance(schema_json, str) or not schema_json.strip():
+            return json.dumps(
+                {"ok": False, "status_code": 400, "error": "INVALID_INPUT: schema_json required"}
             )
 
         try:
@@ -84,7 +87,7 @@ class ContractGuardService:
 
         allowed_types = {"str", "string", "int", "integer", "float", "number", "bool", "boolean"}
         violations: list[str] = []
-        for field_name, field_type in fields.items():
+        for field_name, field_type in sorted(fields.items()):
             t = str(field_type).strip().lower()
             if t not in allowed_types:
                 violations.append(
@@ -104,10 +107,10 @@ class ContractGuardService:
 
     @staticmethod
     def topology_probe(token: str, requested_mode: str) -> str:
-        """Report active execution topology (monolith vs microservice) with trace metadata."""
-        ok, msg = _verify_auth(token)
+        """Report active execution topology (monolith vs microservice)."""
+        ok, code, msg = _verify_auth(token)
         if not ok:
-            return json.dumps({"ok": False, "status_code": 401, "error": msg})
+            return json.dumps({"ok": False, "status_code": code, "error": msg})
 
         active_mode = os.environ.get("GRAFT_EXEC_MODE", "microservice")
         return json.dumps(

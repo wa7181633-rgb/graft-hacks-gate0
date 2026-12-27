@@ -1,4 +1,4 @@
-"""Gate 0 Automated Smoke Test for Graftcode Gateway single-port (7860) + /mcp."""
+"""Gate 0 Automated Smoke Test: Fail-Closed Auth + Full MCP Lifecycle (initialize -> tools/list -> tools/call)."""
 
 from __future__ import annotations
 
@@ -41,66 +41,123 @@ def wait_for_status(timeout_s: int = 45) -> bool:
     return False
 
 
-def test_mcp_initialize() -> bool:
-    payload = {
+def test_mcp_full_lifecycle() -> bool:
+    init_payload = {
         "jsonrpc": "2.0",
         "id": 1,
         "method": "initialize",
         "params": {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
-            "clientInfo": {"name": "gate0-smoke", "version": "0.1.0"},
+            "clientInfo": {"name": "gate0-smoke", "version": "1.1.0"},
         },
     }
-    code, text, headers = http_req("POST", "/mcp", body=payload)
-    print(f"[INFO] POST /mcp initialize -> HTTP {code} | body={text[:300]}")
-    if code in (200, 202):
-        print("[PASS] Native /mcp endpoint responded cleanly on port 7860")
-        return True
-    print("[FAIL] /mcp initialize failed")
-    return False
+    code, text, headers = http_req("POST", "/mcp", body=init_payload)
+    session_id = headers.get("Mcp-Session-Id") or headers.get("mcp-session-id")
+    print(f"[INFO] POST /mcp initialize -> HTTP {code} | session={session_id} | body={text[:240]}")
+    if code not in (200, 202):
+        print("[FAIL] /mcp initialize failed")
+        return False
+
+    mcp_headers = {"MCP-Protocol-Version": "2025-03-26"}
+    if session_id:
+        mcp_headers["Mcp-Session-Id"] = session_id
+
+    # Step 2: notifications/initialized
+    n_code, _, _ = http_req(
+        "POST",
+        "/mcp",
+        body={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        headers=mcp_headers,
+    )
+    print(f"[INFO] POST /mcp notifications/initialized -> HTTP {n_code}")
+
+    # Step 3: tools/list
+    l_code, l_text, _ = http_req(
+        "POST",
+        "/mcp",
+        body={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        headers=mcp_headers,
+    )
+    print(f"[INFO] POST /mcp tools/list -> HTTP {l_code} | body={l_text[:300]}")
+    if l_code != 200:
+        print("[FAIL] /mcp tools/list failed")
+        return False
+
+    # Step 4: tools/call (explicit auth test via method argument)
+    token = os.environ.get("GRAFT_INVOCATION_TOKEN", "")
+    c_code, c_text, _ = http_req(
+        "POST",
+        "/mcp",
+        body={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "evaluate_contract",
+                "arguments": {
+                    "token": token,
+                    "service_name": "SmokeService",
+                    "schema_json": '{"id": "int", "name": "str"}',
+                },
+            },
+        },
+        headers=mcp_headers,
+    )
+    print(f"[INFO] POST /mcp tools/call -> HTTP {c_code} | body={c_text[:300]}")
+    if c_code != 200:
+        print("[FAIL] /mcp tools/call failed")
+        return False
+
+    print("[PASS] Full MCP lifecycle (initialize -> initialized -> tools/list -> tools/call) passed")
+    return True
 
 
-def test_local_receiver_unit() -> bool:
+def test_fail_closed_and_fixtures() -> bool:
     sys.path.insert(0, os.path.abspath("receiver"))
     from contract_guard import ContractGuardService
 
-    ping_res = json.loads(ContractGuardService.ping())
-    assert ping_res["status"] == "ok", f"Unexpected ping: {ping_res}"
+    # 1. Verify fail-closed when GRAFT_INVOCATION_TOKEN is unset
+    saved = os.environ.pop("GRAFT_INVOCATION_TOKEN", None)
+    try:
+        try:
+            ContractGuardService.evaluate_contract("any", "Demo", '{"id":"int"}')
+            print("[FAIL] Expected RuntimeError when GRAFT_INVOCATION_TOKEN is unset")
+            return False
+        except RuntimeError as err:
+            print(f"[PASS] Fail-closed verified: {err}")
+    finally:
+        if saved is not None:
+            os.environ["GRAFT_INVOCATION_TOKEN"] = saved
 
-    bad_auth = json.loads(
-        ContractGuardService.evaluate_contract("wrong-token", "DemoService", '{"id": "int"}')
-    )
-    assert bad_auth["ok"] is False and bad_auth["status_code"] == 403, f"Auth bypass! {bad_auth}"
+    # 2. Run all 7 canonical fixtures in monolith mode
+    valid_token = os.environ.get("GRAFT_INVOCATION_TOKEN", "ci-unit-test-token")
+    os.environ["GRAFT_INVOCATION_TOKEN"] = valid_token
+    with open("fixtures/gate0_fixtures.json", "r", encoding="utf-8") as f:
+        suite = json.load(f)
 
-    good_schema = json.loads(
-        ContractGuardService.evaluate_contract(
-            os.environ.get("GRAFT_INVOCATION_TOKEN", "dev-gate0-token"),
-            "DemoService",
-            '{"id": "int", "name": "str", "active": "bool"}',
+    passed = 0
+    for fx in suite["fixtures"]:
+        tok = valid_token if fx["auth_mode"] == "valid" else ("" if fx["auth_mode"] == "empty" else "wrong-token")
+        raw = ContractGuardService.evaluate_contract(
+            tok, fx["input"]["service_name"], fx["input"]["schema_json"]
         )
-    )
-    assert good_schema["safe_for_graftcode"] is True, f"Expected safe schema: {good_schema}"
+        res = json.loads(raw)
+        for k, v in fx["expected"].items():
+            assert res.get(k) == v, f"Fixture {fx['id']} mismatch on {k}: got {res.get(k)}, expected {v}"
+        passed += 1
 
-    risky_schema = json.loads(
-        ContractGuardService.evaluate_contract(
-            os.environ.get("GRAFT_INVOCATION_TOKEN", "dev-gate0-token"),
-            "DemoService",
-            '{"db_session": "SQLAlchemySession"}',
-        )
-    )
-    assert risky_schema["safe_for_graftcode"] is False, f"Expected violation: {risky_schema}"
-    print("[PASS] Receiver unit & explicit auth checks passed (4/4)")
+    print(f"[PASS] Monolith fixture suite passed ({passed}/{len(suite['fixtures'])})")
     return True
 
 
 def main() -> int:
-    if not test_local_receiver_unit():
+    if not test_fail_closed_and_fixtures():
         return 1
     if os.environ.get("RUN_LIVE_GATEWAY", "0") == "1":
         if not wait_for_status():
             return 1
-        if not test_mcp_initialize():
+        if not test_mcp_full_lifecycle():
             return 1
     return 0
 

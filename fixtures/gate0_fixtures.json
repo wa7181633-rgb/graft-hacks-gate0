@@ -1,11 +1,11 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "service": "ContractGuardService",
   "fixtures": [
     {
       "id": "fx-01-valid-plain-dto",
       "method": "evaluate_contract",
-      "description": "Valid plain-DTO schema must pass in both monolith and microservice modes",
+      "description": "Valid plain-DTO schema must pass identically in monolith and microservice modes",
       "input": {
         "service_name": "OrderService",
         "schema_json": "{\"order_id\": \"str\", \"amount\": \"float\", \"approved\": \"bool\"}"
@@ -33,9 +33,65 @@
       }
     },
     {
-      "id": "fx-03-auth-reject",
+      "id": "fx-03-missing-service-name",
       "method": "evaluate_contract",
-      "description": "Invalid invocation token must be rejected explicitly by Receiver (Project Key != auth)",
+      "description": "Empty service_name returns explicit domain 400 error",
+      "input": {
+        "service_name": "",
+        "schema_json": "{\"id\": \"int\"}"
+      },
+      "auth_mode": "valid",
+      "expected": {
+        "ok": false,
+        "status_code": 400
+      }
+    },
+    {
+      "id": "fx-04-invalid-json",
+      "method": "evaluate_contract",
+      "description": "Malformed JSON schema returns explicit 400 error",
+      "input": {
+        "service_name": "OrderService",
+        "schema_json": "{bad-json"
+      },
+      "auth_mode": "valid",
+      "expected": {
+        "ok": false,
+        "status_code": 400
+      }
+    },
+    {
+      "id": "fx-05-non-object-schema",
+      "method": "evaluate_contract",
+      "description": "Array payload instead of JSON object returns explicit 400 error",
+      "input": {
+        "service_name": "OrderService",
+        "schema_json": "[\"id\", \"str\"]"
+      },
+      "auth_mode": "valid",
+      "expected": {
+        "ok": false,
+        "status_code": 400
+      }
+    },
+    {
+      "id": "fx-06-missing-auth-401",
+      "method": "evaluate_contract",
+      "description": "Empty invocation token rejected with 401 UNAUTHORIZED",
+      "input": {
+        "service_name": "OrderService",
+        "schema_json": "{\"order_id\": \"str\"}"
+      },
+      "auth_mode": "empty",
+      "expected": {
+        "ok": false,
+        "status_code": 401
+      }
+    },
+    {
+      "id": "fx-07-invalid-auth-403",
+      "method": "evaluate_contract",
+      "description": "Wrong invocation token rejected with 403 FORBIDDEN",
       "input": {
         "service_name": "OrderService",
         "schema_json": "{\"order_id\": \"str\"}"
