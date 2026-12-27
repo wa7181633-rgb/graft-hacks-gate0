@@ -1,0 +1,50 @@
+{
+  "version": "1.0.0",
+  "service": "ContractGuardService",
+  "fixtures": [
+    {
+      "id": "fx-01-valid-plain-dto",
+      "method": "evaluate_contract",
+      "description": "Valid plain-DTO schema must pass in both monolith and microservice modes",
+      "input": {
+        "service_name": "OrderService",
+        "schema_json": "{\"order_id\": \"str\", \"amount\": \"float\", \"approved\": \"bool\"}"
+      },
+      "auth_mode": "valid",
+      "expected": {
+        "ok": true,
+        "status_code": 200,
+        "safe_for_graftcode": true
+      }
+    },
+    {
+      "id": "fx-02-http-422-guard",
+      "method": "evaluate_contract",
+      "description": "Non-primitive framework type must be flagged to prevent HTTP 422 package generation",
+      "input": {
+        "service_name": "OrderService",
+        "schema_json": "{\"db_session\": \"SQLAlchemySession\"}"
+      },
+      "auth_mode": "valid",
+      "expected": {
+        "ok": false,
+        "status_code": 200,
+        "safe_for_graftcode": false
+      }
+    },
+    {
+      "id": "fx-03-auth-reject",
+      "method": "evaluate_contract",
+      "description": "Invalid invocation token must be rejected explicitly by Receiver (Project Key != auth)",
+      "input": {
+        "service_name": "OrderService",
+        "schema_json": "{\"order_id\": \"str\"}"
+      },
+      "auth_mode": "invalid",
+      "expected": {
+        "ok": false,
+        "status_code": 403
+      }
+    }
+  ]
+}
