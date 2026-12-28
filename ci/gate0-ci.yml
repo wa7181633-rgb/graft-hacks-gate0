@@ -18,21 +18,22 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run Receiver Plain-DTO & Auth Unit Tests
+      - name: Run Receiver Fail-Closed Auth & 7 Canonical Fixtures
         run: python scripts/smoke_test.py
 
       - name: Build Graftcode Gate 0 Docker Image
         run: docker build -t graft-hacks-gate0:ci .
 
-      - name: Run Container on Port 7860 & Verify /status + /mcp
+      - name: Run Container on Dynamic PORT=8080 & Verify /status + Full MCP Lifecycle
         env:
           GRAFT_INVOCATION_TOKEN: ci-smoke-secret-token
         run: |
-          docker run -d --name gg-gate0 -p 7860:7860 \
+          docker run -d --name gg-gate0 -p 8080:8080 \
+            -e PORT=8080 \
             -e GRAFT_INVOCATION_TOKEN="$GRAFT_INVOCATION_TOKEN" \
             graft-hacks-gate0:ci
           sleep 5
           docker logs gg-gate0 || true
-          RUN_LIVE_GATEWAY=1 GATEWAY_URL=http://127.0.0.1:7860 python scripts/smoke_test.py
+          RUN_LIVE_GATEWAY=1 GATEWAY_URL=http://127.0.0.1:8080 python scripts/smoke_test.py
           docker logs gg-gate0 || true
           docker rm -f gg-gate0
